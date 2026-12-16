@@ -84,6 +84,15 @@ describe('withActionableErrors', () => {
       content: [{ type: 'text' as const, text: String(a.value) }],
     }));
     expect(result.content[0].text).toBe('42');
+    expect(result.isError).toBeUndefined();
+  });
+
+  it('flags caught errors with isError so clients can tell failure from result', async () => {
+    const result = await withActionableErrors({}, async () => {
+      throw new Error('No trading pairs found for token: XYZ');
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('No trading pairs found');
   });
 
   it('catches thrown errors and returns actionable text', async () => {

@@ -38,7 +38,7 @@ export interface LoadedDoc {
   headings: HeadingLink[];
 }
 
-export const DOC_PAGES: Record<'getting-started' | 'agent' | 'self-hosting' | 'sdk' | 'mcp', DocPageConfig> = {
+export const DOC_PAGES: Record<'getting-started' | 'agent' | 'self-hosting' | 'sdk' | 'mcp' | 'privacy', DocPageConfig> = {
   'getting-started': {
     title: 'Getting Started',
     description: 'Connect your AI agent to the CSPR.trade public MCP endpoint in under a minute.',
@@ -63,6 +63,11 @@ export const DOC_PAGES: Record<'getting-started' | 'agent' | 'self-hosting' | 's
     title: 'MCP Server Reference',
     description: 'Full MCP server docs — tools, env vars, signer mode.',
     sourcePath: 'packages/mcp/README.md',
+  },
+  privacy: {
+    title: 'Privacy',
+    description: 'What the hosted mcp.cspr.trade endpoint collects, shares and keeps.',
+    sourcePath: 'docs/privacy.md',
   },
 };
 

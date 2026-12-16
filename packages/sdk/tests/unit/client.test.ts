@@ -377,6 +377,70 @@ describe('CsprTradeClient', () => {
     expect(result.map(r => r.pairContractPackageHash)).toEqual(['hash-pair0', 'hash-pair1', 'hash-pair2']);
   });
 
+  it('getTokenPriceHistory matches pairs on the mapped Pair shape (sCSPR, native CSPR)', async () => {
+    const SCSPR = 'a4f6d5e6ce046b7e8e32356b1395b69573ba2481fc86b85f9183f149366b60f1';
+    const anyClient = client as any;
+    const pairsSpy = vi.spyOn(anyClient.pairsApi, 'getPairs').mockResolvedValue({
+      data: [
+        // Listed first (largest reserve0) but holds little WCSPR: must not win for CSPR
+        { contractPackageHash: 'pair-junk-wcspr', token0: { packageHash: 'hash-junk' }, token1: { packageHash: WCSPR_HASH }, reserve0: '999999999999999', reserve1: '100' },
+        { contractPackageHash: 'pair-other', token0: { packageHash: 'hash-xyz' }, token1: { packageHash: 'hash-abc' }, reserve0: '5', reserve1: '5' },
+        { contractPackageHash: 'pair-wcspr-scspr', token0: { packageHash: `hash-${WCSPR_HASH}` }, token1: { packageHash: SCSPR }, reserve0: '1000', reserve1: '900' },
+      ],
+      itemCount: 3,
+      pageCount: 1,
+    });
+    const historySpy = vi.spyOn(client, 'getPairPriceHistory').mockResolvedValue([]);
+
+    vi.spyOn(anyClient.tokenResolver, 'resolve').mockResolvedValueOnce({ id: 'x', symbol: 'sCSPR', packageHash: `hash-${SCSPR}` });
+    const scspr = await client.getTokenPriceHistory('sCSPR', '1d', 7);
+    expect(scspr.pairContractPackageHash).toBe('pair-wcspr-scspr');
+    expect(historySpy).toHaveBeenCalledWith('pair-wcspr-scspr', '1d', 7);
+
+    // Native CSPR resolves to WCSPR and picks the deepest WCSPR pool, not the largest reserve0
+    vi.spyOn(anyClient.tokenResolver, 'resolve').mockResolvedValueOnce({ id: 'cspr', symbol: 'CSPR', packageHash: '' });
+    const cspr = await client.getTokenPriceHistory('CSPR');
+    expect(cspr.pairContractPackageHash).toBe('pair-wcspr-scspr');
+    expect(pairsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('getPairPriceHistory fetches the newest swaps and aggregates them chronologically', async () => {
+    const anyClient = client as any;
+    const swapsSpy = vi.spyOn(anyClient.swapsApi, 'getSwaps').mockResolvedValue({
+      data: [
+        // newest first, as returned with order_direction=desc
+        { timestamp: '2026-11-29T10:40:00Z', amount0_in: '2000000000', amount0_out: null, amount1_in: null, amount1_out: '1000000000', decimals0: 9, decimals1: 9 },
+        { timestamp: '2026-11-29T10:10:00Z', amount0_in: '1000000000', amount0_out: null, amount1_in: null, amount1_out: '1000000000', decimals0: 9, decimals1: 9 },
+      ],
+    });
+    const candles = await client.getPairPriceHistory('hash-pair', '1h', 3);
+    expect(swapsSpy).toHaveBeenCalledWith(expect.objectContaining({ page: 1, orderBy: 'timestamp', orderDirection: 'desc' }));
+    expect(swapsSpy).toHaveBeenCalledTimes(1); // short page = no more history
+    expect(candles).toHaveLength(1);
+    expect(candles[0].timestamp).toBe('2026-11-29T10:00:00.000Z');
+    // open = earlier swap (price 1.0), close = later swap (price 2.0 or 0.5 by orientation)
+    expect(candles[0].open).not.toBe(candles[0].close);
+    expect(candles[0].swapCount).toBe(2);
+  });
+
+  it('getPairPriceHistory pages back until the requested window is covered', async () => {
+    const anyClient = client as any;
+    const mkPage = (startHour: number) =>
+      Array.from({ length: 200 }, (_, i) => ({
+        timestamp: new Date(Date.UTC(2026, 10, 29, 0, 0, 0) - (startHour * 3600 + i * 600) * 1000).toISOString(),
+        amount0_in: '1000000000', amount0_out: null, amount1_in: null, amount1_out: '900000000', decimals0: 9, decimals1: 9,
+      }));
+    // each page covers ~33h of swaps (200 x 10 min)
+    const swapsSpy = vi.spyOn(anyClient.swapsApi, 'getSwaps')
+      .mockResolvedValueOnce({ data: mkPage(0) })
+      .mockResolvedValueOnce({ data: mkPage(34) })
+      .mockResolvedValueOnce({ data: mkPage(68) });
+    const candles = await client.getPairPriceHistory('hash-pair', '1d', 3);
+    expect(swapsSpy).toHaveBeenCalledTimes(3);
+    expect(swapsSpy).toHaveBeenNthCalledWith(3, expect.objectContaining({ page: 3 }));
+    expect(candles).toHaveLength(3);
+  });
+
   it('getUnrealizedPnL delegates to getPositionStatus', async () => {
     vi.spyOn(client, 'getPositionStatus').mockResolvedValueOnce([]);
     const result = await client.getUnrealizedPnL('01abc');

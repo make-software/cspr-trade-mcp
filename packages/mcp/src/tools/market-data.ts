@@ -81,7 +81,7 @@ export function registerMarketDataTools(server: McpServer, client: CsprTradeClie
 
   server.tool(
     'get_pair_price_history',
-    'Get OHLCV (open/high/low/close/volume) candlestick price history for a specific trading pair. Aggregates swap events into candles. Returns candles in chronological order.',
+    'Get OHLCV (open/high/low/close/volume) candlestick price history for a specific trading pair. Aggregates swap events into candles. Returns candles in chronological order. Built from the most recent 1,000 swaps, so very active pairs can return fewer daily candles than requested.',
     {
       pair: z.string().describe('Pair contract package hash (e.g., "hash-abc123..." or without hash- prefix)'),
       interval: z.enum(['1h', '4h', '1d']).optional().describe('Candle interval (default "1h")'),
@@ -95,7 +95,7 @@ export function registerMarketDataTools(server: McpServer, client: CsprTradeClie
 
   server.tool(
     'get_token_price_history',
-    'Get OHLCV candlestick price history for a token by symbol, name, or hash. Resolves to the primary trading pair (highest liquidity) and returns price denominated in the paired token.',
+    'Get OHLCV candlestick price history for a token by symbol, name, or hash. Resolves to the primary trading pair (highest liquidity) and returns price denominated in the paired token. Built from the most recent 1,000 swaps, so very active pairs can return fewer daily candles than requested.',
     {
       token: z.string().describe('Token symbol (e.g., "CSPR" (native), "WCSPR" (hash-8df5d2...05b6), "sCSPR" (hash-a4f6d5...60f1)), name, or contract package hash. Use get_tokens for full list.'),
       interval: z.enum(['1h', '4h', '1d']).optional().describe('Candle interval (default "1h")'),

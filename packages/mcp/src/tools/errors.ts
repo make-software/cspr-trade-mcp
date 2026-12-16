@@ -6,7 +6,7 @@
  * and returns structured, actionable messages so AI agents know what to do next.
  */
 
-type McpToolContent = { content: Array<{ type: 'text'; text: string }> };
+type McpToolContent = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 
 /**
  * Wrap an MCP tool handler so that unhandled errors are caught and returned
@@ -24,7 +24,8 @@ export async function withActionableErrors<T>(
   try {
     return await handler(args);
   } catch (err: unknown) {
-    return { content: [{ type: 'text' as const, text: formatActionableError(err) }] };
+    // isError lets MCP clients tell a failed call from a result (spec: tool execution errors).
+    return { isError: true, content: [{ type: 'text' as const, text: formatActionableError(err) }] };
   }
 }
 

@@ -387,17 +387,11 @@ export class CsprTradeClient {
     interval: PriceHistoryInterval = '1h',
     limit = 24,
   ): Promise<OHLCVCandle[]> {
-    // Fetch enough swaps to cover the requested candles
-    // Use generous page size: at low volume (1 swap/h), 200 swaps covers 200 candles
-    const pageSize = Math.min(limit * 10, 200);
-    const result = await this.swapsApi.getSwaps({
-      pairContractPackageHash,
-      pageSize,
-      orderBy: 'timestamp',
-      orderDirection: 'asc',
-    });
-
-    const rawSwaps = ((result as { data?: unknown[] }).data ?? []) as Array<{
+    // Page backwards from the newest swap until the requested window is covered.
+    // Busy pairs (WCSPR/sCSPR) do 200+ swaps a day, so one page only ever filled a
+    // single 1d candle; ascending order returned the pair's first-ever swaps.
+    // The aggregator needs chronological order for open/close, so sort after.
+    type RawSwapRow = {
       timestamp: string;
       amount0_in: string | null;
       amount0_out: string | null;
@@ -405,7 +399,26 @@ export class CsprTradeClient {
       amount1_out: string | null;
       decimals0: number;
       decimals1: number;
-    }>;
+    };
+    const PAGE_SIZE = 200;
+    const MAX_PAGES = 5;
+    const intervalMs = { '1h': 3_600_000, '4h': 14_400_000, '1d': 86_400_000 }[interval];
+    const rawSwaps: RawSwapRow[] = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const result = await this.swapsApi.getSwaps({
+        pairContractPackageHash,
+        page,
+        pageSize: PAGE_SIZE,
+        orderBy: 'timestamp',
+        orderDirection: 'desc',
+      });
+      const rows = ((result as { data?: unknown[] }).data ?? []) as RawSwapRow[];
+      rawSwaps.push(...rows);
+      if (rows.length < PAGE_SIZE) break;
+      const newest = Date.parse(rawSwaps[0].timestamp);
+      const oldest = Date.parse(rows[rows.length - 1].timestamp);
+      if (newest - oldest >= limit * intervalMs) break;
+    }
 
     const swaps: RawSwap[] = rawSwaps.map((s) => ({
       timestamp: s.timestamp,
@@ -417,6 +430,7 @@ export class CsprTradeClient {
       decimals1: s.decimals1,
     }));
 
+    swaps.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
     return aggregateOHLCV(swaps, interval, limit);
   }
 
@@ -434,39 +448,45 @@ export class CsprTradeClient {
     interval: PriceHistoryInterval = '1h',
     limit = 24,
   ): Promise<{ pairContractPackageHash: string; candles: OHLCVCandle[] }> {
-    // Resolve token hash
+    // Resolve token hash. Native CSPR trades through WCSPR pools.
     const resolvedToken = await this.tokenResolver.resolve(token);
-    const normalizedHash = resolvedToken.packageHash.replace(/^hash-/, '');
+    const norm = (h: string) => h.replace(/^hash-/, '').toLowerCase();
+    const normalizedHash = norm(
+      resolvedToken.id === CSPR_TOKEN_ID ? this.networkConfig.wcsprPackageHash : resolvedToken.packageHash,
+    );
 
-    // Find all pairs containing this token — fetch first page sorted by reserve0 desc
+    // Find all pairs containing this token — fetch first page sorted by reserve0 desc.
+    // PairsApi.getPairs returns mapped Pair objects (camelCase), not raw API rows.
     const pairs = await this.pairsApi.getPairs({
       pageSize: 50,
       orderBy: 'reserve0',
       orderDirection: 'desc',
     });
 
-    const allPairs = ((pairs as unknown as { data?: unknown[] }).data ?? []) as Array<{
-      contract_package_hash: string;
-      token0_contract_package_hash: string;
-      token1_contract_package_hash: string;
-      reserve0: string;
-      reserve1: string;
-    }>;
-
-    // Find pairs where this token is token0 or token1
-    const tokenPairs = allPairs.filter(
-      (p) =>
-        p.token0_contract_package_hash === normalizedHash ||
-        p.token1_contract_package_hash === normalizedHash,
+    const tokenPairs = pairs.data.filter(
+      (p) => norm(p.token0.packageHash) === normalizedHash || norm(p.token1.packageHash) === normalizedHash,
     );
 
     if (tokenPairs.length === 0) {
       throw new Error(`No trading pairs found for token: ${token}`);
     }
 
-    // Use the pair with highest reserves (first, since sorted by reserve0 desc)
-    const primaryPair = tokenPairs[0];
-    const pairHash = primaryPair.contract_package_hash;
+    // Primary pair = deepest pool for THIS token: compare the token's own-side
+    // reserve (same token, same decimals), not reserve0, which mixes units across
+    // pairs and picked an obscure CSPR pair over WCSPR/sCSPR.
+    const ownReserve = (p: (typeof tokenPairs)[number]): bigint => {
+      try {
+        return BigInt(norm(p.token0.packageHash) === normalizedHash ? p.reserve0 : p.reserve1);
+      } catch {
+        return 0n;
+      }
+    };
+    const primaryPair = [...tokenPairs].sort((a, b) => {
+      const ra = ownReserve(a);
+      const rb = ownReserve(b);
+      return rb > ra ? 1 : rb < ra ? -1 : 0;
+    })[0];
+    const pairHash = primaryPair.contractPackageHash;
 
     const candles = await this.getPairPriceHistory(pairHash, interval, limit);
 
